@@ -1,0 +1,73 @@
+name: Rollback Deployment (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: 'Service name (e.g. user-service)'
+        required: true
+        type: string
+      values_key:
+        description: 'GitOps values file key (e.g. user, commerce, ai, frontend)'
+        required: true
+        type: string
+      environment:
+        description: 'Target environment (dev or prod)'
+        required: true
+        type: string
+      image_tag:
+        description: 'Image tag to roll back to (e.g. sha-abc1234 or v1.2.0)'
+        required: true
+        type: string
+    secrets:
+      GITOPS_PAT:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    name: Rollback ${{ inputs.service }} → ${{ inputs.image_tag }} in ${{ inputs.environment }}
+    runs-on: ubuntu-22.04
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Update GitOps values file
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          VALUES_KEY: ${{ inputs.values_key }}
+          ENV: ${{ inputs.environment }}
+        run: |
+          git clone https://x-access-token:${{ secrets.GITOPS_PAT }}@github.com/Fanvault-CloudOps/Fanvault-GitOps.git
+          cd Fanvault-GitOps
+
+          wget -q https://github.com/mikefarah/yq/releases/download/v4.44.2/yq_linux_amd64 \
+            -O /usr/local/bin/yq && chmod +x /usr/local/bin/yq
+
+          VALUES_FILE="environments/${ENV}/values-${VALUES_KEY}.yaml"
+          echo "Updating ${VALUES_FILE} → image.tag=${IMAGE_TAG}"
+          yq e '.image.tag = env(IMAGE_TAG)' -i "${VALUES_FILE}"
+
+          git config user.email "ci@fanvault.internal"
+          git config user.name "FanVault CI"
+          git add "${VALUES_FILE}"
+          if git diff --staged --quiet; then
+            echo "image.tag is already ${IMAGE_TAG} — nothing to commit."
+          else
+            git commit -m "ci: rollback ${{ inputs.service }} to ${IMAGE_TAG} in ${ENV} [skip ci]"
+            git push
+          fi
+
+      - name: Rollback summary
+        run: |
+          {
+            echo "## ↩️ Rollback Summary"
+            echo "| Key | Value |"
+            echo "|-----|-------|"
+            echo "| Service | ${{ inputs.service }} |"
+            echo "| Environment | ${{ inputs.environment }} |"
+            echo "| Rolled back to | ${{ inputs.image_tag }} |"
+            echo ""
+            echo "ArgoCD will reconcile within the next sync interval (~3 minutes)."
+          } >> $GITHUB_STEP_SUMMARY
+
